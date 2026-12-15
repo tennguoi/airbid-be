@@ -1,6 +1,7 @@
 HELP.md
 AirBid_Business_Analysis_and_System_Design_v0.2.md
 target/
+.env
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
