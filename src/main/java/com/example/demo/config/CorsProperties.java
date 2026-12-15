@@ -14,6 +14,6 @@ public record CorsProperties(List<String> allowedOrigins) {
     public CorsProperties {
         if (allowedOrigins == null || allowedOrigins.isEmpty()) {
             allowedOrigins = List.of("http://localhost:3000");
-        }
+        }       
     }
 }
