@@ -172,6 +172,10 @@ public class AuthService {
         if (!passwordEncoder.matches(request.currentPassword(), credential.getPasswordHash())) {
             throw ApiException.badRequest("AUTH_WRONG_PASSWORD", "Current password is incorrect");
         }
+        if (passwordEncoder.matches(request.newPassword(), credential.getPasswordHash())) {
+            throw ApiException.badRequest("AUTH_SAME_PASSWORD",
+                    "New password must be different from the current password");
+        }
 
         credential.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         credential.setPasswordChangedAt(Instant.now());
