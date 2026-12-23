@@ -10,6 +10,8 @@ import com.example.demo.entity.UserStatus;
 import com.example.demo.repository.UserRepository;
 import com.example.demo.service.OrganizationService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -17,9 +19,17 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @Testcontainers
@@ -29,37 +39,146 @@ class OrganizationIntegrationTest {
     @ServiceConnection
     static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:16-alpine");
 
+    private static final AtomicInteger TAX_SEQUENCE = new AtomicInteger(200_000_000);
+
     @Autowired
     private UserRepository userRepository;
 
     @Autowired
     private OrganizationService organizationService;
 
-    @Test
-    void createAndListOrganization_persistsInPostgresWithOwnerRole() {
+    // ===== Helpers =====
+
+    private User newUser(UserStatus status) {
         User user = new User();
-        user.setEmail("owner-test@airbid.local");
-        user.setFullName("Owner Test");
+        user.setEmail(UUID.randomUUID() + "@airbid.local");
+        user.setFullName("Test User");
         user.setPlatformRole(PlatformRole.USER);
-        user.setStatus(UserStatus.ACTIVE);
-        User savedUser = userRepository.save(user);
+        user.setStatus(status);
+        return userRepository.save(user);
+    }
+
+    private User newUser() {
+        return newUser(UserStatus.ACTIVE);
+    }
+
+    private static String newTaxCode() {
+        return "0" + TAX_SEQUENCE.incrementAndGet();
+    }
+
+    private static CreateOrganizationRequest request(String name, OrganizationType type, String taxCode) {
+        return new CreateOrganizationRequest(name, type, taxCode, "0988777666");
+    }
+
+    private static CreateOrganizationRequest request(String taxCode) {
+        return request("Org " + taxCode, OrganizationType.STATION, taxCode);
+    }
+
+    // ===== Tạo và liệt kê =====
+
+    @ParameterizedTest
+    @EnumSource(OrganizationType.class)
+    void create_everyType_returnsOwner(OrganizationType type) {
+        User user = newUser();
 
         OrganizationResponse created = organizationService.createOrganization(
-                savedUser.getId(),
-                new CreateOrganizationRequest(
-                        "Đài Tiếng Nói Demo",
-                        OrganizationType.STATION,
-                        "0109998888",
-                        "0988777666"
-                )
-        );
+                user.getId(), request("Đài Tiếng Nói Demo", type, newTaxCode()));
 
         assertThat(created.id()).isNotNull();
+        assertThat(created.name()).isEqualTo("Đài Tiếng Nói Demo");
+        assertThat(created.orgType()).isEqualTo(type);
         assertThat(created.myRole()).isEqualTo(OrganizationRole.OWNER);
-        assertThat(created.orgType()).isEqualTo(OrganizationType.STATION);
+    }
 
-        List<OrganizationResponse> mine = organizationService.listMyOrganizations(savedUser.getId());
-        assertThat(mine).hasSize(1);
-        assertThat(mine.getFirst().name()).isEqualTo("Đài Tiếng Nói Demo");
+    @Test
+    void list_newUser_isEmpty() {
+        assertThat(organizationService.listMyOrganizations(newUser().getId())).isEmpty();
+    }
+
+    @Test
+    void list_multipleOrganizations_returnsAllWithoutDuplicates() {
+        User user = newUser();
+        var first = organizationService.createOrganization(user.getId(), request(newTaxCode()));
+        var second = organizationService.createOrganization(user.getId(), request(newTaxCode()));
+
+        assertThat(organizationService.listMyOrganizations(user.getId()))
+                .extracting(OrganizationResponse::id)
+                .containsExactlyInAnyOrder(first.id(), second.id());
+    }
+
+    @Test
+    void list_doesNotLeakOtherUsersOrganizations() {
+        User first = newUser();
+        User second = newUser();
+        var mine = organizationService.createOrganization(first.getId(), request(newTaxCode()));
+        var theirs = organizationService.createOrganization(second.getId(), request(newTaxCode()));
+
+        assertThat(organizationService.listMyOrganizations(first.getId()))
+                .extracting(OrganizationResponse::id)
+                .containsExactly(mine.id());
+        assertThat(organizationService.listMyOrganizations(second.getId()))
+                .extracting(OrganizationResponse::id)
+                .containsExactly(theirs.id());
+    }
+
+    // ===== Quy tắc nghiệp vụ (giả định, xóa test nếu dự án không có quy tắc đó) =====
+
+    @Test
+    void create_unknownUser_throws() {
+        User user = newUser();
+        userRepository.delete(user);
+
+        assertThatThrownBy(() -> organizationService.createOrganization(user.getId(), request(newTaxCode())))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = UserStatus.class, names = "ACTIVE", mode = EnumSource.Mode.EXCLUDE)
+    void create_inactiveUser_throws(UserStatus status) {
+        User user = newUser(status);
+
+        assertThatThrownBy(() -> organizationService.createOrganization(user.getId(), request(newTaxCode())))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    void create_duplicateTaxCode_throwsAndLeavesNoMembership() {
+        String taxCode = newTaxCode();
+        organizationService.createOrganization(newUser().getId(), request(taxCode));
+        User other = newUser();
+
+        assertThatThrownBy(() -> organizationService.createOrganization(other.getId(), request(taxCode)))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(organizationService.listMyOrganizations(other.getId())).isEmpty();
+    }
+
+    @Test
+    void create_concurrentDuplicateTaxCode_onlyOneSucceeds() throws InterruptedException {
+        String taxCode = newTaxCode();
+        List<User> users = List.of(newUser(), newUser());
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<?>> futures = new ArrayList<>();
+        int succeeded = 0;
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            for (User user : users) {
+                futures.add(executor.submit(() -> {
+                    start.await();
+                    return organizationService.createOrganization(user.getId(), request(taxCode));
+                }));
+            }
+            start.countDown();
+
+            for (Future<?> future : futures) {
+                try {
+                    future.get();
+                    succeeded++;
+                } catch (ExecutionException expected) {
+                    // request thua phải bị từ chối
+                }
+            }
+        }
+
+        assertThat(succeeded).isEqualTo(1);
     }
 }
