@@ -2,6 +2,11 @@ package com.example.demo.service;
 
 import com.example.demo.dto.CreateOrganizationRequest;
 import com.example.demo.dto.OrganizationResponse;
+import com.example.demo.dto.ReviewVerificationRequest;
+import com.example.demo.dto.SubmitVerificationRequest;
+import com.example.demo.dto.VerificationResponse;
+import com.example.demo.entity.OrganizationVerification;
+import com.example.demo.repository.OrganizationVerificationRepository;
 import com.example.demo.entity.Organization;
 import com.example.demo.entity.OrganizationMember;
 import com.example.demo.entity.OrganizationRole;
@@ -18,6 +23,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -30,6 +36,7 @@ public class OrganizationService {
 
     private final OrganizationRepository organizationRepository;
     private final OrganizationMemberRepository memberRepository;
+    private final OrganizationVerificationRepository verificationRepository;
     private final UserRepository userRepository;
 
     @Transactional
@@ -80,6 +87,96 @@ public class OrganizationService {
                 .filter(m -> orgMap.containsKey(m.getOrganizationId()))
                 .map(m -> OrganizationResponse.of(orgMap.get(m.getOrganizationId()), m.getRole()))
                 .toList();
+    }
+
+    // ------------------------------------------------------------------
+    // Xác minh tổ chức (P1-02)
+    // ------------------------------------------------------------------
+
+    @Transactional
+    public VerificationResponse submitVerification(UUID userId, UUID organizationId,
+                                                   SubmitVerificationRequest request) {
+        Organization org = organizationRepository.findById(organizationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tổ chức"));
+        requireRole(org, userId, OrganizationRole.OWNER, OrganizationRole.MANAGER);
+
+        OrganizationVerificationStatus status = org.getVerificationStatus();
+        if (status == OrganizationVerificationStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Hồ sơ đang chờ xét duyệt, không thể gửi lại lúc này");
+        }
+        if (status == OrganizationVerificationStatus.VERIFIED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tổ chức đã được xác minh, không cần gửi hồ sơ");
+        }
+        if (status == OrganizationVerificationStatus.SUSPENDED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tổ chức đang bị tạm ngưng, vui lòng liên hệ bộ phận hỗ trợ");
+        }
+        // UNVERIFIED, NEEDS_INFO, REJECTED đều được phép gửi lại hồ sơ.
+
+        OrganizationVerification submission = new OrganizationVerification();
+        submission.setOrganizationId(org.getId());
+        submission.setSubmittedBy(userId);
+        submission.setDocumentUrl(request.documentUrl().trim());
+        submission.setBusinessLicenseNo(trimOrNull(request.businessLicenseNo()));
+        submission.setNote(trimOrNull(request.note()));
+        verificationRepository.save(submission);
+
+        org.setVerificationStatus(OrganizationVerificationStatus.PENDING);
+
+        return VerificationResponse.of(submission);
+    }
+
+    @Transactional(readOnly = true)
+    public List<VerificationResponse> listVerifications(UUID userId, UUID organizationId) {
+        Organization org = organizationRepository.findById(organizationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tổ chức"));
+        requireRole(org, userId, OrganizationRole.OWNER, OrganizationRole.MANAGER, OrganizationRole.MEMBER);
+
+        return verificationRepository.findAllByOrganizationIdOrderByCreatedAtDesc(org.getId()).stream()
+                .map(VerificationResponse::of)
+                .toList();
+    }
+
+    /** Reviewer (ADMIN/SUPER_ADMIN của sàn) ra quyết định cho hồ sơ mới nhất đang chờ. */
+    @Transactional
+    public VerificationResponse reviewVerification(UUID reviewerId, UUID organizationId,
+                                                   ReviewVerificationRequest request) {
+        Organization org = organizationRepository.findById(organizationId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Không tìm thấy tổ chức"));
+        if (org.getVerificationStatus() != OrganizationVerificationStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Tổ chức không có hồ sơ nào đang chờ xét duyệt");
+        }
+
+        OrganizationVerification latest = verificationRepository
+                .findAllByOrganizationIdOrderByCreatedAtDesc(org.getId()).stream()
+                .filter(v -> v.getDecision() == null)
+                .findFirst()
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Không tìm thấy hồ sơ đang chờ xét duyệt"));
+
+        if (request.requiresNote() && (request.decisionNote() == null || request.decisionNote().isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Vui lòng nhập lý do khi yêu cầu bổ sung, từ chối hoặc tạm ngưng");
+        }
+
+        latest.setDecision(request.decision());
+        latest.setDecisionNote(trimOrNull(request.decisionNote()));
+        latest.setReviewedBy(reviewerId);
+        latest.setReviewedAt(OffsetDateTime.now());
+
+        org.setVerificationStatus(OrganizationVerificationStatus.valueOf(request.decision().name()));
+
+        return VerificationResponse.of(latest);
+    }
+
+    private void requireRole(Organization org, UUID userId, OrganizationRole... allowed) {
+        OrganizationMember member = memberRepository.findByOrganizationIdAndUserId(org.getId(), userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không thuộc tổ chức này"));
+        for (OrganizationRole role : allowed) {
+            if (member.getRole() == role) {
+                return;
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền thực hiện hành động này");
     }
 
     private String trimOrNull(String value) {

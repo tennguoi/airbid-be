@@ -15,6 +15,7 @@ public record OrganizationResponse(
         String taxCode,
         String contactPhone,
         OrganizationVerificationStatus verificationStatus,
+        boolean canBid,
         OrganizationRole myRole,
         OffsetDateTime createdAt) {
 
@@ -26,6 +27,7 @@ public record OrganizationResponse(
                 org.getTaxCode(),
                 org.getContactPhone(),
                 org.getVerificationStatus(),
+                org.getVerificationStatus() == OrganizationVerificationStatus.VERIFIED,
                 myRole,
                 org.getCreatedAt()
         );

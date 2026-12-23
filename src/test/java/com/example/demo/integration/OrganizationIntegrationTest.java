@@ -2,7 +2,10 @@ package com.example.demo.integration;
 
 import com.example.demo.dto.CreateOrganizationRequest;
 import com.example.demo.dto.OrganizationResponse;
+import com.example.demo.dto.ReviewVerificationRequest;
+import com.example.demo.dto.SubmitVerificationRequest;
 import com.example.demo.entity.OrganizationRole;
+import com.example.demo.entity.OrganizationVerificationDecision;
 import com.example.demo.entity.OrganizationType;
 import com.example.demo.entity.PlatformRole;
 import com.example.demo.entity.User;
@@ -17,6 +20,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.util.ArrayList;
@@ -180,5 +184,50 @@ class OrganizationIntegrationTest {
         }
 
         assertThat(succeeded).isEqualTo(1);
+    }
+
+    // ===== Xac minh to chuc (P1-02) =====
+
+    @Test
+    void verificationFlow_submitThenReview_updatesStatusAndHistory() {
+        User owner = newUser();
+        OrganizationResponse org = organizationService.createOrganization(
+                owner.getId(), request(newTaxCode()));
+
+        var submitted = organizationService.submitVerification(owner.getId(), org.id(),
+                new SubmitVerificationRequest("https://example.com/license.pdf", "0101234567", "Giấy phép kinh doanh"));
+        assertThat(submitted.decision()).isNull();
+
+        // Dang PENDING khong cho gui tiep
+        assertThatThrownBy(() -> organizationService.submitVerification(owner.getId(), org.id(),
+                new SubmitVerificationRequest("https://example.com/license2.pdf", null, null)))
+                .isInstanceOf(ResponseStatusException.class);
+
+        // Reviewer yeu cau bo sung -> trang thai NEEDS_INFO, co ly do
+        var decision = organizationService.reviewVerification(java.util.UUID.randomUUID(), org.id(),
+                new ReviewVerificationRequest(OrganizationVerificationDecision.NEEDS_INFO, "Ảnh giấy phép bị mờ"));
+        assertThat(decision.decision()).isEqualTo(OrganizationVerificationDecision.NEEDS_INFO);
+
+        // Sau khi bo sung co the gui lai
+        var resubmitted = organizationService.submitVerification(owner.getId(), org.id(),
+                new SubmitVerificationRequest("https://example.com/license3.pdf", null, "Đã chụp rõ hơn"));
+        assertThat(resubmitted.decision()).isNull();
+
+        var history = organizationService.listVerifications(owner.getId(), org.id());
+        assertThat(history).hasSize(2);
+    }
+
+    @Test
+    void verification_nonMember_throws() {
+        User owner = newUser();
+        User outsider = newUser();
+        OrganizationResponse org = organizationService.createOrganization(
+                owner.getId(), request(newTaxCode()));
+
+        assertThatThrownBy(() -> organizationService.submitVerification(outsider.getId(), org.id(),
+                new SubmitVerificationRequest("https://example.com/license.pdf", null, null)))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(organizationService.listVerifications(outsider.getId(), org.id()))
+                .isEqualTo(java.util.List.of());
     }
 }
