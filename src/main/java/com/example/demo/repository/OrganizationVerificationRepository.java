@@ -8,4 +8,7 @@ import java.util.UUID;
 
 public interface OrganizationVerificationRepository extends JpaRepository<OrganizationVerification, UUID> {
     List<OrganizationVerification> findAllByOrganizationIdOrderByCreatedAtDesc(UUID organizationId);
+
+    List<OrganizationVerification> findAllByOrganizationIdInAndDecisionIsNullOrderByCreatedAtAsc(
+            List<UUID> organizationIds);
 }

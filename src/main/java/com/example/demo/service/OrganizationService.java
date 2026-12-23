@@ -2,6 +2,7 @@ package com.example.demo.service;
 
 import com.example.demo.dto.CreateOrganizationRequest;
 import com.example.demo.dto.OrganizationResponse;
+import com.example.demo.dto.PendingVerificationResponse;
 import com.example.demo.dto.ReviewVerificationRequest;
 import com.example.demo.dto.SubmitVerificationRequest;
 import com.example.demo.dto.VerificationResponse;
@@ -89,9 +90,30 @@ public class OrganizationService {
                 .toList();
     }
 
-    // ------------------------------------------------------------------
-    // Xác minh tổ chức (P1-02)
-    // ------------------------------------------------------------------
+    @Transactional(readOnly = true)
+    public List<PendingVerificationResponse> listPendingVerifications() {
+        List<Organization> pendingOrganizations =
+                organizationRepository.findAllByVerificationStatusOrderByCreatedAtAsc(
+                        OrganizationVerificationStatus.PENDING);
+        if (pendingOrganizations.isEmpty()) {
+            return List.of();
+        }
+
+        List<UUID> organizationIds = pendingOrganizations.stream()
+                .map(Organization::getId)
+                .toList();
+        Map<UUID, Organization> organizationsById = pendingOrganizations.stream()
+                .collect(Collectors.toMap(Organization::getId, Function.identity()));
+
+        return verificationRepository
+                .findAllByOrganizationIdInAndDecisionIsNullOrderByCreatedAtAsc(organizationIds)
+                .stream()
+                .filter(verification -> organizationsById.containsKey(verification.getOrganizationId()))
+                .map(verification -> PendingVerificationResponse.of(
+                        organizationsById.get(verification.getOrganizationId()), verification))
+                .toList();
+    }
+
 
     @Transactional
     public VerificationResponse submitVerification(UUID userId, UUID organizationId,
@@ -110,8 +132,6 @@ public class OrganizationService {
         if (status == OrganizationVerificationStatus.SUSPENDED) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Tổ chức đang bị tạm ngưng, vui lòng liên hệ bộ phận hỗ trợ");
         }
-        // UNVERIFIED, NEEDS_INFO, REJECTED đều được phép gửi lại hồ sơ.
-
         OrganizationVerification submission = new OrganizationVerification();
         submission.setOrganizationId(org.getId());
         submission.setSubmittedBy(userId);
@@ -136,7 +156,7 @@ public class OrganizationService {
                 .toList();
     }
 
-    /** Reviewer (ADMIN/SUPER_ADMIN của sàn) ra quyết định cho hồ sơ mới nhất đang chờ. */
+   
     @Transactional
     public VerificationResponse reviewVerification(UUID reviewerId, UUID organizationId,
                                                    ReviewVerificationRequest request) {

@@ -2,6 +2,7 @@ package com.example.demo.controller;
 
 import com.example.demo.dto.CreateOrganizationRequest;
 import com.example.demo.dto.OrganizationResponse;
+import com.example.demo.dto.PendingVerificationResponse;
 import com.example.demo.dto.VerificationResponse;
 import com.example.demo.entity.OrganizationRole;
 import com.example.demo.entity.OrganizationType;
@@ -261,6 +262,43 @@ class OrganizationControllerTest {
                                   "decision": "VERIFIED"
                                 }
                                 """))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void listPendingVerifications_asAdmin_returnsPendingOrganizations() throws Exception {
+        UUID adminId = UUID.randomUUID();
+        UUID orgId = UUID.randomUUID();
+
+        when(organizationService.listPendingVerifications()).thenReturn(List.of(
+                new PendingVerificationResponse(
+                        UUID.randomUUID(),
+                        orgId,
+                        "Cong ty ABC",
+                        OrganizationType.ADVERTISER,
+                        "0101234567",
+                        "0901234567",
+                        "https://drive.example.com/license.pdf",
+                        "0101234567",
+                        "Ho so xac minh",
+                        OffsetDateTime.now()
+                )
+        ));
+
+        mockMvc.perform(get("/api/organizations/verifications/pending")
+                        .with(jwt().jwt(j -> j.subject(adminId.toString()).claim("role", "ADMIN"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].organizationId").value(orgId.toString()))
+                .andExpect(jsonPath("$[0].organizationName").value("Cong ty ABC"))
+                .andExpect(jsonPath("$[0].documentUrl").value("https://drive.example.com/license.pdf"));
+    }
+
+    @Test
+    void listPendingVerifications_asNormalUser_returnsForbidden() throws Exception {
+        UUID userId = UUID.randomUUID();
+
+        mockMvc.perform(get("/api/organizations/verifications/pending")
+                        .with(jwt().jwt(j -> j.subject(userId.toString()).claim("role", "USER"))))
                 .andExpect(status().isForbidden());
     }
 }

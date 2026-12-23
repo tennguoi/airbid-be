@@ -2,6 +2,7 @@ package com.example.demo.controller;
 
 import com.example.demo.dto.CreateOrganizationRequest;
 import com.example.demo.dto.OrganizationResponse;
+import com.example.demo.dto.PendingVerificationResponse;
 import com.example.demo.dto.ReviewVerificationRequest;
 import com.example.demo.dto.SubmitVerificationRequest;
 import com.example.demo.dto.VerificationResponse;
@@ -44,6 +45,16 @@ public class OrganizationController {
     public List<OrganizationResponse> listMyOrganizations(@AuthenticationPrincipal Jwt jwt) {
         UUID userId = UUID.fromString(jwt.getSubject());
         return organizationService.listMyOrganizations(userId);
+    }
+
+    /** Danh sách hồ sơ đang chờ xét duyệt, chỉ dành cho reviewer cấp sàn. */
+    @GetMapping("/verifications/pending")
+    public List<PendingVerificationResponse> listPendingVerifications(
+            @AuthenticationPrincipal Jwt jwt) {
+        if (!isPlatformReviewer(jwt)) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ reviewer của sàn mới có quyền xem hồ sơ chờ duyệt");
+        }
+        return organizationService.listPendingVerifications();
     }
 
     /** Gửi hồ sơ xác minh (chỉ OWNER/MANAGER, khi tổ chức chưa chờ/đã duyệt). */
